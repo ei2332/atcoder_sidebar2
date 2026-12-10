@@ -13,6 +13,31 @@
 // @license      MIT
 // ==/UserScript==
 
+/*!
+MIT License
+
+Copyright (c) 2026 kei(ei2332)
+Copyright (c) 2025 RTnF
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
 (() => {
 "use strict";
 (() => {
@@ -312,18 +337,43 @@
     const adjustment = Math.sqrt(1 - 0.81 ** competitions) / (1 - 0.9 ** competitions) - 1;
     return normalized + 1200 * adjustment / (Math.sqrt(19) - 1);
   }
+  function eligiblePerformanceRow(row) {
+    return !row.IsTeam && Number.isInteger(row.Rank) && row.Rank > 0;
+  }
+  function predictStandingsPerformances(rows, displayed, contest, fixed) {
+    if (!/^(abc|arc|agc)\d+$/i.test(contest)) return;
+    const rated = rows.filter((row) => !row.UserIsDeleted && eligiblePerformanceRow(row) && row.IsRated === true);
+    const wanted = new Set(displayed.filter(eligiblePerformanceRow).map((row) => row.Rank));
+    const abc = /^abc(\d+)$/i.exec(contest);
+    if (abc && Number(abc[1]) >= 430) {
+      return predictAbcPerformances(rated.map((row) => {
+        const rating = fixed ? row.OldRating : row.Rating;
+        return {
+          rank: row.Rank,
+          rating: typeof rating === "number" && Number.isFinite(rating) && rating > 0 ? rating : 0,
+          competitions: Number.isInteger(row.Competitions) && row.Competitions > 0 ? row.Competitions : 0
+        };
+      }), wanted, fixed);
+    }
+    const fallback = defaultInnerRating(contest);
+    return predictPerformances(rated.map((row) => {
+      const rating = Number(fixed ? row.OldRating : row.Rating);
+      const ability = Number.isFinite(rating) && rating > 0 && Number.isFinite(row.Competitions) && row.Competitions > 0 ? innerRating(rating, row.Competitions) : fallback;
+      return { rank: row.Rank, ability };
+    }), wanted);
+  }
   var Standings = class {
     static events = new EventTarget();
     static get data() {
       return Storage.get("standings");
     }
-    static process(raw) {
+    static process(raw, forcePredictedPerf = false) {
       const { currentUser } = ParsePage.info;
       const users = favorites();
       const rows = raw.StandingsData;
-      const fallback = defaultInnerRating(ParsePage.info.contestId ?? "");
+      const fixed = raw.Fixed === true;
       const participants = rows.flatMap((row) => {
-        const rating = raw.Fixed ? row.OldRating : row.Rating;
+        const rating = fixed ? row.OldRating : row.Rating;
         const submitted = row.TotalResult?.Count ?? Object.values(row.TaskResults ?? {}).some((r) => r && (r.Score > 0 || Number(r.Count) > 0 || Number(r.Failure) > 0 || r.Pending));
         if (!submitted || !Number.isFinite(row.Competitions) || row.Competitions <= 0 || typeof rating !== "number" || !Number.isFinite(rating) || rating <= 0) return [];
         return [{ row, ability: innerRating(rating, row.Competitions) }];
@@ -331,27 +381,9 @@
       const ratedParticipants = participants.filter(({ row }) => row.IsRated);
       const allRatings = participants.map((p) => p.ability);
       const ratedRatings = ratedParticipants.map((p) => p.ability);
-      const estimateAbility = (row, rating) => {
-        return Number.isFinite(rating) && rating > 0 && Number.isFinite(row.Competitions) && row.Competitions > 0 ? innerRating(rating, row.Competitions) : fallback;
-      };
       const contest = ParsePage.info.contestId ?? "";
-      const modernAbc = /^abc(\d+)$/i.exec(contest);
-      const useBlend = modernAbc !== null && Number(modernAbc[1]) >= 430;
-      const eligible = (row) => !row.IsTeam && Number.isInteger(row.Rank) && row.Rank > 0;
       const displayRows = rows.filter((row) => !row.UserIsDeleted && users.has(row.UserScreenName));
-      const rated = /^(abc|arc|agc)\d+$/i.test(contest) ? rows.filter((row) => !row.UserIsDeleted && eligible(row) && row.IsRated === true) : [];
-      const wanted = new Set(displayRows.filter(eligible).map((row) => row.Rank));
-      const performances = useBlend ? predictAbcPerformances(rated.map((row) => {
-        const rating = raw.Fixed ? row.OldRating : row.Rating;
-        return {
-          rank: row.Rank,
-          rating: typeof rating === "number" && Number.isFinite(rating) && rating > 0 ? rating : 0,
-          competitions: Number.isInteger(row.Competitions) && row.Competitions > 0 ? row.Competitions : 0
-        };
-      }), wanted, raw.Fixed === true) : predictPerformances(rated.map((row) => ({
-        rank: row.Rank,
-        ability: estimateAbility(row, Number(raw.Fixed ? row.OldRating : row.Rating))
-      })), wanted);
+      const performances = !fixed || forcePredictedPerf ? predictStandingsPerformances(rows, displayRows, contest, fixed) : void 0;
       const me = rows.find((row) => row.UserScreenName === currentUser);
       const taskMeta = raw.TaskInfo.map((task) => ({ name: task.TaskScreenName, assignment: task.Assignment }));
       const tasks = taskMeta.map((task) => {
@@ -379,12 +411,11 @@
         user: row.UserScreenName,
         rank: row.Rank,
         isCurrentUser: row.UserScreenName === currentUser,
-        performance: eligible(row) ? performances.get(row.Rank) ?? null : null,
+        performance: eligiblePerformanceRow(row) ? performances?.get(row.Rank) ?? null : null,
         rating: Number.isFinite(row.Rating) ? row.Rating : 0,
         results: Object.fromEntries(taskMeta.map(({ name }) => [name, status(row.TaskResults?.[name])]))
       })).sort((a, b) => a.rank - b.rank || b.rating - a.rating || a.user.localeCompare(b.user, "en"));
       const judging = Object.values(me?.TaskResults ?? {}).some((result) => result?.Pending);
-      const fixed = raw.Fixed === true;
       const hasRatedParticipants = rows.some((row) => row.IsRated === true);
       return { taskMeta, tasks, standings, judging, fixed, hasRatedParticipants };
     }
@@ -1066,10 +1097,12 @@
   // src/StandingsScheduler.ts
   var fixedCacheLifetime = 30 * 6e4;
   var StandingsScheduler = class extends NewScheduler {
-    displayed;
-    constructor(url) {
-      super(url, 2);
+    constructor(url, forcePredictedPerf = false) {
+      super(url, forcePredictedPerf ? 3 : 2);
+      this.forcePredictedPerf = forcePredictedPerf;
     }
+    forcePredictedPerf;
+    displayed;
     start() {
       let interval = Settings.value.updateInterval;
       Settings.events.addEventListener("changed", () => {
@@ -1093,7 +1126,7 @@
     }
     async fetchUpdate(_snapshot, timeout) {
       const raw = await API.json(this.url, timeout);
-      const snapshot = { id: crypto.randomUUID(), data: Standings.process(raw) };
+      const snapshot = { id: crypto.randomUUID(), data: Standings.process(raw, this.forcePredictedPerf) };
       return () => snapshot;
     }
     publish(snapshot) {
@@ -1661,7 +1694,7 @@
       const session = new SidebarSession(contestId, ParsePage.info.currentUser);
       Sidebar.init(session);
       const base = "https://atcoder.jp/contests/" + encodeURIComponent(contestId);
-      const standings = this.standings = new StandingsScheduler(base + "/standings/json");
+      const standings = this.standings = new StandingsScheduler(base + "/standings/json", FORCE_PREDICTED_PERF);
       const judge = this.judge = new JudgeScheduler(base + "/submissions/me/status/json");
       const notices = new JudgeNotices(contestId);
       let results;

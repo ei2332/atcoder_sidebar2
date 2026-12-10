@@ -26,7 +26,7 @@ export class Core {
         const session = new SidebarSession(contestId, ParsePage.info.currentUser);
         Sidebar.init(session);
         const base = 'https://atcoder.jp/contests/' + encodeURIComponent(contestId);
-        const standings = this.standings = new StandingsScheduler(base + '/standings/json');
+        const standings = this.standings = new StandingsScheduler(base + '/standings/json', FORCE_PREDICTED_PERF);
         const judge = this.judge = new JudgeScheduler(base + '/submissions/me/status/json');
         const notices = new JudgeNotices(contestId);
         let results: ResultsScheduler | undefined;

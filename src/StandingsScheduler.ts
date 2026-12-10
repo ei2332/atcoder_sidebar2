@@ -9,7 +9,10 @@ const fixedCacheLifetime = 30 * 60_000;
 export class StandingsScheduler extends NewScheduler<Snapshot> {
     private displayed?: string;
 
-    constructor(url: string) { super(url, 2); }
+    constructor(url: string, private readonly forcePredictedPerf = false) {
+        // Debug snapshots retain predictions for fixed standings, so they use a separate cache.
+        super(url, forcePredictedPerf ? 3 : 2);
+    }
 
     start() {
         let interval = Settings.value.updateInterval;
@@ -35,7 +38,7 @@ export class StandingsScheduler extends NewScheduler<Snapshot> {
 
     protected async fetchUpdate(_snapshot: Snapshot, timeout: number) {
         const raw = await API.json<RawStandings>(this.url, timeout);
-        const snapshot = {id: crypto.randomUUID(), data: Standings.process(raw)};
+        const snapshot = {id: crypto.randomUUID(), data: Standings.process(raw, this.forcePredictedPerf)};
         return () => snapshot;
     }
 
